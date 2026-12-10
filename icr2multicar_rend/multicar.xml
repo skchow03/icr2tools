@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ICR2 Rendition Multi-Car for ICR2RDX 0.8.0+ and INDYCAR.EXE 1.0.2-RN1 Build 61.
+  Port of skchow03/icr2tools/icr2multicar_rend. Use your original INDYCAR.EXE.
+  The carset assigns a chassis to each driver through its .3do wrappers.
+  To use other chassis names, replace entries in chassisNames below. Each
+  entry is exactly 16 bytes: the ASCII basename (DOS 8.3) and ".3do", padded
+  with hex zeroes. Put entries consecutively, up to 33. The block is zero
+  filled after the last entry; its first empty slot ends the list.
+  Roadcar and Indycar are built in and need no entries.
+-->
+<rdxpatches format="1" game="ICR2RN1">
+  <patch id="RendMultiCar" name="Rendition Multi-Car" author="skchow03" version="1.0" experimental="yes">
+    <about>Preserves the chassis selected by each driver's carset wrapper and updates its wheels for each draw. Preloads irl.3do and panoz.3do by default. Other chassis can be listed in the XML. Supports using the Fix 2D Helmets and Six Tire Groups patches alongside it.</about>
+
+    <block id="chassisNames" size="0x210">
+      69 72 6C 2E 33 64 6F 00 00 00 00 00 00 00 00 00  <!-- irl.3do -->
+      70 61 6E 6F 7A 2E 33 64 6F 00 00 00 00 00 00 00  <!-- panoz.3do -->
+    </block>
+    <block id="chassisHandles" size="0x84"/>
+    <block id="wheelTrace">
+      49 43 57 32 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 FF FF FF FF FF FF FF FF 00 00 00 00 FF FF FF FF 00 00 00 00 00 00 00 00
+    </block>
+
+    <block id="loadChassis" exec="yes">
+      E8 [rel 0x6C5EC]  <!-- Call the stock Roadcar loader first. -->
+      9C 85 C0 74 43  <!-- Save flags and skip extra models if Roadcar failed. -->
+      60 BE [abs chassisNames] BF [abs chassisHandles] BD 21 00 00 00  <!-- Preserve the stock return and set up 33 slots. -->
+      80 3E 00 74 2D  <!-- Stop at the first empty filename slot. -->
+      FF 35 [abs 0xC1960] FF 35 [abs 0xF1FE0]  <!-- Save the model-cache head and the current game error flag. -->
+      89 F0 E8 [rel 0x6C5EC]  <!-- Load the next chassis with the car texture context still active. -->
+      8F 05 [abs 0xF1FE0] 5A  <!-- Restore the prior error flag, including after an absent optional model. -->
+      3B 15 [abs 0xC1960] 74 02 89 07  <!-- Record only a fresh cache entry. A cache hit is owned by its original loader. -->
+      83 C6 10 83 C7 04 4D 75 CE  <!-- Advance one filename and one handle slot. -->
+      61 9D C3  <!-- Return the stock Roadcar registers and flags. -->
+    </block>
+    <block id="unloadChassis" exec="yes">
+      9C 60 BB [abs chassisHandles+0x80] BD 21 00 00 00  <!-- Preserve the stock Roadcar handle in EAX and start at the last extra slot. -->
+      8B 03 85 C0 74 0B C7 03 00 00 00 00  <!-- Skip empty slots and clear owned handles before freeing them. -->
+      E8 [rel 0x6C660]  <!-- Free the extra chassis through the stock LIFO unloader. -->
+      83 EB 04 4D 75 E9 61 9D  <!-- Step backwards through the slots and restore the stock call state. -->
+      E9 [rel 0x6C660]  <!-- Let the stock call free Roadcar. Indycar and the wheels follow. -->
+    </block>
+    <block id="wheel" exec="yes">
+      <!-- Main renderer adapter. Let the game select wheel models first. -->
+      E8 [rel 0x47690] 9C 60 8B 4C 24 3C 85 C9 74 0B 8B
+      09 85 C9 74 05 8B 49 74 EB 05 B9 FF FF
+      FF FF 8B 44 24 08 8B 5C 24 64 31 D2 E8
+      3F 00 00 00 61 9D C3 90 90 90 90 90 90
+      90 90 90 90 90 90 90 90 90 90 90 90 90
+      90 90 90 90 90 90 90 90 90 90 90 90
+      <!-- Direct renderer adapter. Same stock selector, different car context. -->
+      E8 [rel 0x47690] 9C 60 8B 4F 74 8B 46 24 8B 5E 28
+      BA 01 00 00 00 E8 03 00 00 00 61 9D C3
+      <!-- Shared updater. Preserve the old trace counters in writable patch memory. -->
+      E8 00 00 00 00 5D BD [abs wheelTrace] 90 FF 44 95 08
+      89 4D 2C 83 F9 20 0F 87 F0 00 00 00
+      <!-- Resolve the current car chassis and validate its F16 root. -->
+      BE [abs 0xEC1C8] 90 8B 34 8E 85 F6 0F 84 DF 00 00
+      00 8B 36 85 F6 0F 84 D5 00 00 00 83 3E
+      10 0F 85 CC 00 00 00 83 7E 08 04 0F 82
+      C2 00 00 00
+      <!-- Save the angles. The original updater skips a retired stock-model filter. -->
+      52 50 53 89 F2 EB 26 90 90 90 90 90 90
+      90 90 90 90 90 90 90 90 90 90 90 90 90
+      90 90 90 90 90 90 90 90 90 90 90 90 90
+      90 90 90 90 90 90
+      <!-- Validate all four F15 wheel nodes before changing any. -->
+      31 FF 8B 74 BA 0C 85 F6 74 7F 83 3E 0F
+      75 7A 47 83 FF 04 72 ED 89 55 28 89 4D
+      24 31 FF
+      <!-- Apply rear or front model selected by the game, then steering and spin. -->
+      8B 74 BA 0C 83 FF 02 72 08 B8 [abs 0xEE40C] 90 EB
+      06 B8 [abs 0xEE410] 90 8B 00 8B 00 89 46 1C 31 C0
+      83 FF 02 73 03 8B 04 24 F7 C7 01 00 00
+      00 74 05 35 00 00 00 80 89 46 10 8B 44
+      24 04 F7 C7 01 00 00 00 74 02 F7 D8 89
+      46 14 C7 46 18 00 00 00 00 47 83 FF 04
+      72 AA
+      <!-- Record the result and return to the adapter. -->
+      8B 54 24 08 FF 44 95 10 EB 14 EB 12 8B
+      44 24 08 FF 44 85 30 EB 08 8B 44 24 08
+      FF 44 85 18 83 C4 0C C3 FF 44 95 18 C3
+    </block>
+
+    <write at="0x14B50" original="E8 97 7A 05 00" patched="E8 [rel loadChassis]"/>
+    <write at="0x15289" original="E8 D2 73 05 00" patched="E8 [rel unloadChassis]"/>
+    <write at="0x1AFE7" original="E8 A4 C6 02 00" patched="E8 [rel wheel]"/>
+    <write at="0x24232" original="E8 59 34 02 00" patched="E8 [rel wheel+0x50]"/>
+    <write at="0x44CAF" original="89 02" patched="90 90"/>
+  </patch>
+</rdxpatches>
