@@ -424,13 +424,20 @@ class Track3DToolsController:
         )
 
     def _run_three_d_fix(self, input_path: Path, *, in_place: bool) -> None:
+        mode = self._window.three_d_elevation_mode()
+        if mode == "none":
+            QtWidgets.QMessageBox.information(
+                self._window, "3D Tools", "Choose an elevation correction in the Export tab first."
+            )
+            return
+        suffix = "_native" if mode == "native" else "_fixed"
         output_path: Path | None = None
         if not in_place:
             output_text, _selected_filter = QtWidgets.QFileDialog.getSaveFileName(
                 self._window,
                 "Save fixed 3D file",
                 str(
-                    input_path.with_name(f"{input_path.stem}_fixed{input_path.suffix}")
+                    input_path.with_name(f"{input_path.stem}{suffix}{input_path.suffix}")
                 ),
                 "Track 3D Files (*.3d *.3D);;All Files (*)",
             )
@@ -439,7 +446,7 @@ class Track3DToolsController:
             output_path = Path(output_text)
 
         progress_dialog = QtWidgets.QProgressDialog(
-            "Fixing see-through elevations…",
+            "Correcting native ICR2 wall ordering…" if mode == "native" else "Fixing see-through elevations…",
             "",
             0,
             100,
@@ -467,7 +474,8 @@ class Track3DToolsController:
             report = process_file(
                 input_path=input_path,
                 output_path=input_path if in_place else output_path,
-                fix_elevation=True,
+                fix_elevation=mode == "pavel",
+                fix_native_walls=mode == "native",
                 on_progress=_on_progress,
             )
         finally:
@@ -931,10 +939,10 @@ class Track3DToolsController:
                 self._window, "3D Tools", f"Could not read or write 3D file:\n{exc}"
             )
 
-    def _on_three_d_fix_in_place_requested(self, confirm: bool = True) -> None:
+    def _on_three_d_fix_in_place_requested(self, confirm: bool = True) -> bool:
         input_path = self._ensure_selected_track3d_file()
         if input_path is None:
-            return
+            return False
         if confirm:
             proceed = QtWidgets.QMessageBox.warning(
                 self._window,
@@ -944,17 +952,20 @@ class Track3DToolsController:
                 QtWidgets.QMessageBox.No,
             )
             if proceed != QtWidgets.QMessageBox.Yes:
-                return
+                return False
         try:
             self._run_three_d_fix(input_path, in_place=True)
+            return True
         except ToolError as exc:
             QtWidgets.QMessageBox.warning(
                 self._window, "3D Tools", f"3D tools failed:\n{exc}"
             )
+            return False
         except OSError as exc:
             QtWidgets.QMessageBox.warning(
                 self._window, "3D Tools", f"Could not read or write 3D file:\n{exc}"
             )
+            return False
 
     def _on_three_d_apply_color_replacements_requested(self) -> None:
         input_path = self._ensure_selected_track3d_file()
@@ -1016,6 +1027,8 @@ class Track3DToolsController:
         )
 
     def _run_three_d_workflow_steps(self, steps: tuple[str, ...]) -> None:
+        if self._window.three_d_elevation_mode() == "none":
+            steps = tuple(step for step in steps if step != "see_through")
         if not steps:
             QtWidgets.QMessageBox.information(
                 self._window,
@@ -1046,7 +1059,7 @@ class Track3DToolsController:
             "detail_lists": "Saving DetailLists",
             "topo_lists": "Saving Topo Lists",
             "topo_tso_calls": "Updating TOPO/TSO calls",
-            "see_through": "Fixing see-through polygons",
+            "see_through": "Applying selected elevation correction",
             "colors": "Applying color replacements",
         }
         progress = Track3DWorkflowProgress(self._window, len(steps))
@@ -1071,7 +1084,9 @@ class Track3DToolsController:
                     action = step_actions.get(step)
                     if action is not None:
                         progress.update(index - 1, f"{step_labels.get(step, step)}…")
-                        action()
+                        result = action()
+                        if step == "see_through" and result is False:
+                            return
                         progress.update(
                             index, f"Finished {step_labels.get(step, step).lower()}."
                         )
