@@ -6,6 +6,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from math import hypot
 from typing import Any, Callable, Sequence
 
 SECTION_START_MARKER = "Outputing section from dlong"
@@ -40,6 +41,8 @@ class ChangeReport:
     multi_boundary_sections_fixed: list[str] = field(default_factory=list)
     skipped_already_fixed_simple: list[str] = field(default_factory=list)
     skipped_already_fixed_multi: list[str] = field(default_factory=list)
+    native_wall_polygons_fixed: int = 0
+    native_wall_polygons_already_fixed: int = 0
     sections_written: int = 0
     vertices_shifted: int = 0
     tsos_labeled: int = 0
@@ -69,6 +72,8 @@ class ChangeReport:
             lines.append(
                 f"Skipped {len(self.skipped_already_fixed_multi)} multi-boundary section(s) that already looked fixed."
             )
+        if self.native_wall_polygons_fixed or self.native_wall_polygons_already_fixed:
+            lines.append(f"Native ICR2 wall ordering: {self.native_wall_polygons_fixed} corrected, {self.native_wall_polygons_already_fixed} already native.")
         if self.sections_written:
             lines.append(f"Wrote {self.sections_written} section name(s).")
         if self.vertices_shifted:
@@ -370,11 +375,101 @@ def fix_see_through_elevation(
     return out, simple_fixed, multi_fixed, skipped_simple, skipped_multi
 
 
+@dataclass
+class WallOrderReport:
+    changed: int = 0
+    already_native: int = 0
+    segments: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+_SECTION = re.compile(r"(?m)^\s*% Outputing section from dlong[^\n]*\n")
+_POLY = re.compile(r"\bPOLY\s*(?:\[T\]\s*)?[^{}\n]+\{([^{}]*)\}")
+_VERTEX = re.compile(r"\[\s*<\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*>[^\[\]]*\]")
+
+
+def _up(a, b):
+    return b[2] - a[2] > hypot(b[0] - a[0], b[1] - a[1])
+
+
+def _long(a, b):
+    return hypot(b[0] - a[0], b[1] - a[1]) > abs(b[2] - a[2])
+
+
+def fix_native_wall_order(source: str) -> tuple[str, WallOrderReport]:
+    """Reverse only the final principal quad in each outer wall operand.
+
+    Keep full vertex records (including UVs), punctuation, and all other text.
+    Reject previously Pavel-corrected sources; report unsupported wall blocks.
+    The input is expected to retain original TRK23D comment markers.
+    """
+    report = WallOrderReport()
+    sections = list(_SECTION.finditer(source))
+    if not sections:
+        raise ValueError("No TRK23D rendering segment markers found.")
+    edits = []
+    for section in sections:
+        start = section.end()
+        end = source.find(';', start)
+        if end < 0:
+            raise ValueError("Unterminated TRK23D rendering segment.")
+        text = source[start:end]
+        name = text.split(':', 1)[0].strip()
+        report.segments += 1
+        surface = text.find('% Output road surface')
+        if surface < 0:
+            report.warnings.append(f"{name}: missing road surface marker")
+            continue
+        if re.search(r"\bDYNO\s*\{|% Output BSP for boundary 1", text[surface:]):
+            raise ValueError(f"{name}: DYNO already moved (Pavel correction); use an uncorrected source.")
+        for side, stop in [('left', r'% Output BSP for boundary \d+|\bDYNO\s*\{|% Output right side wall'), ('right', r'% Output right side TSOs|% Output road surface')]:
+            marker = text.find(f'% Output {side} side wall')
+            if marker < 0 or marker >= surface:
+                report.warnings.append(f"{name}: missing {side} wall marker")
+                continue
+            m = re.search(stop, text[marker:surface + len('% Output road surface')])
+            if m is None:
+                report.warnings.append(f"{name}: missing {side} wall end marker")
+                continue
+            block = text[marker:marker + m.start()]
+            polys = list(_POLY.finditer(block))
+            if not polys:
+                report.warnings.append(f"{name}: no {side} wall polygon")
+                continue
+            poly = polys[-1]
+            vertices = list(_VERTEX.finditer(poly[1]))
+            if len(vertices) != 4 or re.sub(r'[\s,]', '', _VERTEX.sub('', poly[1])):
+                report.warnings.append(f"{name}: unsupported {side} wall polygon")
+                continue
+            a, b, c, d = [tuple(map(int, v.groups())) for v in vertices]
+            if _long(a, b) and _up(a, d) and _up(b, c) and _long(d, c):
+                report.already_native += 1
+                continue
+            if not (_up(a, b) and _up(d, c) and _long(a, d) and _long(b, c)):
+                report.warnings.append(f"{name}: ambiguous {side} wall edge ordering")
+                continue
+            offset = start + marker + poly.start(1)
+            # Replace records in place, not separators or whitespace between them.
+            for index, replacement in enumerate((0, 3, 2, 1)):
+                v = vertices[index]
+                if index != replacement:
+                    edits.append((offset + v.start(), offset + v.end(), vertices[replacement][0]))
+            report.changed += 1
+    pieces = []
+    cursor = 0
+    for start, end, replacement in sorted(edits):
+        pieces.extend((source[cursor:start], replacement))
+        cursor = end
+    pieces.append(source[cursor:])
+    return "".join(pieces), report
+
+
 def process_file(
     input_path: str | Path,
     output_path: str | Path | None = None,
     *,
     fix_elevation: bool = False,
+    fix_native_walls: bool = False,
     fences_file: str | Path | None = None,
     fence_side: str = "right",
     sections_output: str | Path | None = None,
@@ -384,6 +479,8 @@ def process_file(
     dry_run: bool = False,
     on_progress: ProgressCallback | None = None,
 ) -> ChangeReport:
+    if fix_elevation and fix_native_walls:
+        raise ToolError("Choose either Pavel's fix or native ICR2 wall ordering, not both.")
     data = read_text_lines(input_path)
     report = ChangeReport(
         input_path=str(input_path),
@@ -407,6 +504,22 @@ def process_file(
         report.multi_boundary_sections_fixed.extend(multi_fixed)
         report.skipped_already_fixed_simple.extend(skipped_simple)
         report.skipped_already_fixed_multi.extend(skipped_multi)
+
+    if fix_native_walls:
+        if on_progress is not None:
+            on_progress(0, 1, "Correcting native ICR2 wall ordering…")
+        try:
+            corrected, wall_report = fix_native_wall_order("".join(data))
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        if wall_report.warnings:
+            details = "\n".join(wall_report.warnings[:10])
+            raise ToolError(f"Native wall ordering could not safely correct every wall ({len(wall_report.warnings)} warnings); no file written.\n{details}")
+        data = corrected.splitlines(True)
+        report.native_wall_polygons_fixed = wall_report.changed
+        report.native_wall_polygons_already_fixed = wall_report.already_native
+        if on_progress is not None:
+            on_progress(1, 1, "Native ICR2 wall ordering complete.")
 
     if relabel_tsos:
         data, count = label_tsos(data)
@@ -449,10 +562,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Inspect for see-through fix candidates and do not modify the file.",
     )
-    parser.add_argument(
+    elevation_group = parser.add_mutually_exclusive_group()
+    elevation_group.add_argument(
         "--fix-elevation",
         action="store_true",
         help="Apply Pavel's see-through elevation ordering fix.",
+    )
+    elevation_group.add_argument(
+        "--fix-native-walls",
+        action="store_true",
+        help="Apply experimental native ICR2 wall ordering (NT03A); retain DYNO/BSP hierarchy.",
     )
     parser.add_argument(
         "--flip-fences",
@@ -528,6 +647,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if output_path is None and not args.dry_run and (
         args.fix_elevation
+        or args.fix_native_walls
         or args.flip_fences
         or args.move_vertices is not None
         or args.label_tsos
@@ -538,6 +658,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.input,
         output_path=output_path,
         fix_elevation=args.fix_elevation,
+        fix_native_walls=args.fix_native_walls,
         fences_file=args.flip_fences,
         fence_side=args.fence_side,
         sections_output=args.write_sections,

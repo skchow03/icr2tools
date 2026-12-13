@@ -163,7 +163,10 @@ class Track3DController:
         w.three_d_file_inspect_button.clicked.connect(c._on_three_d_inspect_requested)
         w.three_d_file_fix_copy_button.clicked.connect(c._on_three_d_fix_copy_requested)
         w.three_d_file_fix_in_place_button.clicked.connect(
-            c._on_three_d_fix_in_place_requested
+            lambda _checked=False: c._on_three_d_fix_in_place_requested()
+        )
+        w.three_d_elevation_mode_combo.currentIndexChanged.connect(
+            lambda _index: h._document_controller.persist_project_metadata()
         )
         w.three_d_file_select_colors_button.clicked.connect(
             c._on_edit_track3d_colors_requested

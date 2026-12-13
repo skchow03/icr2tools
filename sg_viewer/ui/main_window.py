@@ -519,10 +519,10 @@ class SGViewerWindow(QtWidgets.QMainWindow):
             "Scale track texture resolution"
         )
         self._three_d_file_inspect_button = QtWidgets.QPushButton(
-            "Inspect see-through candidates"
+            "Inspect Pavel fix candidates"
         )
         self._three_d_file_fix_copy_button = QtWidgets.QPushButton(
-            "Fix see-through (save as copy)"
+            "Apply elevation correction (save as copy)"
         )
         self._three_d_file_fix_in_place_button = QtWidgets.QPushButton(
             "Fix see-through (in place)"
@@ -543,6 +543,15 @@ class SGViewerWindow(QtWidgets.QMainWindow):
         self._three_d_workflow_topo_lists_checkbox = QtWidgets.QCheckBox()
         self._three_d_workflow_topo_tso_calls_checkbox = QtWidgets.QCheckBox()
         self._three_d_workflow_see_through_checkbox = QtWidgets.QCheckBox()
+        self._three_d_elevation_mode_combo = QtWidgets.QComboBox()
+        self._three_d_elevation_mode_combo.addItem("None (original TRK23D)", "none")
+        self._three_d_elevation_mode_combo.addItem("Pavel's see-through fix", "pavel")
+        self._three_d_elevation_mode_combo.addItem("Native ICR2 wall ordering (experimental)", "native")
+        self._three_d_elevation_mode_combo.setCurrentIndex(1)
+        self._three_d_elevation_mode_combo.setToolTip(
+            "Choose one elevation correction before compiling to ICR2. "
+            "Use fresh TRK23D output when switching methods; native ordering retains DYNO and BSP branches."
+        )
         self._three_d_workflow_colors_checkbox = QtWidgets.QCheckBox()
         self._three_d_workflow_backup_checkbox = QtWidgets.QCheckBox(
             "Create one backup of <track>.3D before applying updates"
@@ -1768,7 +1777,7 @@ class SGViewerWindow(QtWidgets.QMainWindow):
             "Save DetailLists",
             "Save Topo Lists",
             "Update TOPO/TSO calls",
-            "Fix see-through (in place)",
+            "Apply elevation correction (in place)",
             "Apply color replacements",
         )
         for row, ((checkbox, button), label) in enumerate(
@@ -1781,6 +1790,10 @@ class SGViewerWindow(QtWidgets.QMainWindow):
             workflow_grid.addWidget(checkbox, row, 0)
             workflow_grid.addWidget(button, row, 1)
         workflow_layout.addLayout(workflow_grid)
+        elevation_mode_layout = QtWidgets.QHBoxLayout()
+        elevation_mode_layout.addWidget(QtWidgets.QLabel("Elevation correction:"))
+        elevation_mode_layout.addWidget(self._three_d_elevation_mode_combo, 1)
+        workflow_layout.addLayout(elevation_mode_layout)
         self._three_d_workflow_backup_checkbox.setToolTip(
             "When using Apply Selected to .3D or Apply all to .3D, copy the selected <track>.3D file once before any selected update runs."
         )
@@ -3168,7 +3181,14 @@ class SGViewerWindow(QtWidgets.QMainWindow):
     def three_d_apply_all_workflow_button(self) -> QtWidgets.QPushButton:
         return self._three_d_apply_all_workflow_button
 
-    def three_d_workflow_options(self) -> dict[str, bool]:
+    @property
+    def three_d_elevation_mode_combo(self) -> QtWidgets.QComboBox:
+        return self._three_d_elevation_mode_combo
+
+    def three_d_elevation_mode(self) -> str:
+        return str(self._three_d_elevation_mode_combo.currentData())
+
+    def three_d_workflow_options(self) -> dict[str, bool | str]:
         return {
             "tso": self._three_d_workflow_tso_checkbox.isChecked(),
             "object_lists": self._three_d_workflow_object_lists_checkbox.isChecked(),
@@ -3176,11 +3196,16 @@ class SGViewerWindow(QtWidgets.QMainWindow):
             "topo_lists": self._three_d_workflow_topo_lists_checkbox.isChecked(),
             "topo_tso_calls": self._three_d_workflow_topo_tso_calls_checkbox.isChecked(),
             "see_through": self._three_d_workflow_see_through_checkbox.isChecked(),
+            "elevation_mode": self.three_d_elevation_mode(),
             "colors": self._three_d_workflow_colors_checkbox.isChecked(),
             "backup": self._three_d_workflow_backup_checkbox.isChecked(),
         }
 
     def set_three_d_workflow_options(self, options: object) -> None:
+        mode = options.get("elevation_mode", "pavel") if isinstance(options, dict) else "pavel"
+        index = self._three_d_elevation_mode_combo.findData(mode if isinstance(mode, str) else "pavel")
+        with QtCore.QSignalBlocker(self._three_d_elevation_mode_combo):
+            self._three_d_elevation_mode_combo.setCurrentIndex(index if index >= 0 else 1)
         if not isinstance(options, dict):
             return
         checkboxes = {
@@ -3211,7 +3236,7 @@ class SGViewerWindow(QtWidgets.QMainWindow):
             steps.append("topo_lists")
         if self._three_d_workflow_topo_tso_calls_checkbox.isChecked():
             steps.append("topo_tso_calls")
-        if self._three_d_workflow_see_through_checkbox.isChecked():
+        if self._three_d_workflow_see_through_checkbox.isChecked() and self.three_d_elevation_mode() != "none":
             steps.append("see_through")
         if self._three_d_workflow_colors_checkbox.isChecked():
             steps.append("colors")
